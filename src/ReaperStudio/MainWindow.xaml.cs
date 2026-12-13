@@ -46,6 +46,7 @@ public partial class MainWindow : Window
     private bool _loading = true; // suppress control events until the constructor has populated everything
     private EngineStatus? _status;
     private int _frameQueued;
+    private volatile bool _showFrames; // keyboard preview on screen; read by the engine thread
     private readonly ToggleButton[] _dayButtons = new ToggleButton[7];
     private readonly DispatcherTimer _vendorCheck = new() { Interval = TimeSpan.FromSeconds(3) };
 
@@ -104,6 +105,7 @@ public partial class MainWindow : Window
         _vendorCheck.Start();
 
         IsVisibleChanged += (_, _) => UpdatePreview();
+        StateChanged += (_, _) => UpdatePreview();
         LoadSettings();
         RefreshProfiles(Cfg.FindProfile(Cfg.DefaultProfileId) ?? Cfg.Profiles.FirstOrDefault());
         RefreshRules(Cfg.Rules.FirstOrDefault());
@@ -124,20 +126,24 @@ public partial class MainWindow : Window
     private void UpdatePreview()
     {
         if (LightingPage is null || LivePreview is null) return; // still inside InitializeComponent
-        bool preview = IsVisible && LightingPage.Visibility == Visibility.Visible && LivePreview.IsChecked == true && _profile is not null;
+        bool onScreen = IsVisible && LightingPage.Visibility == Visibility.Visible;
+        _showFrames = onScreen && WindowState != WindowState.Minimized; // a minimized window stays IsVisible
+        bool preview = onScreen && LivePreview.IsChecked == true && _profile is not null;
         Engine.SetPreview(preview ? _profile : null);
     }
 
     private void OnFrame(LedFrame frame)
     {
-        // Engine thread. Coalesce: only one pending UI update at a time.
+        // Engine thread. Skip while the preview is off screen (e.g. hidden in the tray), so the UI
+        // thread is not woken every frame just to drop it. Coalesce: one pending UI update at a time.
+        if (!_showFrames) return;
         if (Interlocked.Exchange(ref _frameQueued, 1) == 1) return;
         var copy = new LedFrame();
         copy.CopyFrom(frame);
         Dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
         {
             _frameQueued = 0;
-            if (IsVisible && LightingPage.Visibility == Visibility.Visible) KeyboardPreview.ShowFrame(copy);
+            if (_showFrames) KeyboardPreview.ShowFrame(copy);
         });
     }
 
